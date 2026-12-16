@@ -377,7 +377,12 @@ discussion and check observations are not atomic.
 
 The JSON decision is `no-blockers` (exit 0), `needs-fixes` (exit 1), or
 `incomplete` (exit 1). Read the stdout JSON to distinguish a verdict from an
-operational error, which exits nonzero and uses stderr.
+operational error, which exits nonzero and uses stderr. A missing context
+reports `contextFailure` with a failed stage and a bounded diagnostic code
+such as `HTTP_TIMEOUT`, never an upstream error message. The non-atomic
+`observation` interval gives the local start and finish times. `checks.selected`
+lists the name, IDs and state of unambiguous configured check-run matches
+only; it carries no check output or links.
 `no-blockers` applies only to the changed-file head-side review and the
 observed checks; it is not an approval, permission to publish or permission to
 merge. The command may write proposals to the selected local dry-run ledger.

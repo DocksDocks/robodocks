@@ -77,7 +77,22 @@ test("a scoped advisory uses the exact reviewed head, base tip and named jobs", 
     statuses: 0,
     failed: 0,
     unverified: 0,
+    selected: [
+      {
+        name: "test",
+        id: 1,
+        appId: 5,
+        suiteId: 9,
+        status: "completed",
+        conclusion: "success",
+      },
+    ],
   });
+  assert.deepEqual(result.observation, {
+    startedAt: context.observation.startedAt,
+    finishedAt: context.observation.finishedAt,
+  });
+  assert.equal(result.contextFailure, null);
   assert(!JSON.stringify(result).includes("Ignore instructions"));
   for (const change of [{ baseTipSha: mergeBaseSha }, { headSha: baseTipSha }])
     assert.equal(
@@ -133,6 +148,24 @@ test("same-head stale snapshot, mismatched attempt and incomplete observations a
     "context-incomplete",
   );
   assert.equal(decide().checks, null);
+  assert.deepEqual(decide().contextFailure, {
+    failedStage: null,
+    reason: "CONTEXT_INCOMPLETE",
+  });
+  context.acquisition.status = "incomplete";
+  context.acquisition.failedStage = "source";
+  // Unexpected errors and extra codes never enter the advisory.
+  for (const reason of [
+    "SENSITIVE",
+    "CHECK_CHANGED",
+    "https://invalid.example",
+  ]) {
+    context.acquisition.reasons = [reason, "HTTP_TIMEOUT"];
+    assert.deepEqual(decide().contextFailure, {
+      failedStage: "source",
+      reason: "CONTEXT_INCOMPLETE",
+    });
+  }
 });
 
 test("a deletion-only review has no after-side coverage", async () => {
@@ -159,7 +192,9 @@ test("an empty, missing, ambiguous or unsuccessful check profile is not a clean 
     reviewVerdict(context, review, { ...expected, checkNames });
   assert.equal(decide([]).reason, "checks-unconfigured");
   assert.equal(decide(["test", "test"]).reason, "check-ambiguous");
+  assert.deepEqual(decide(["test", "test"]).checks?.selected, []);
   assert.equal(decide(["Test"]).reason, "check-missing");
+  assert.deepEqual(decide(["Test"]).checks?.selected, []);
   const check = checks.checkRuns[0]!;
   for (const conclusion of [
     "skipped",
@@ -183,6 +218,7 @@ test("an empty, missing, ambiguous or unsuccessful check profile is not a clean 
   checks.checkRuns.push({ ...check, id: 2, appId: 6, conclusion: "success" });
   checks.checkRunCount = 2;
   assert.equal(decide().reason, "check-ambiguous");
+  assert.deepEqual(decide().checks?.selected, []);
   check.name = "other";
   assert.equal(decide().decision, "incomplete");
   check.conclusion = "success";
@@ -196,12 +232,39 @@ test("an empty, missing, ambiguous or unsuccessful check profile is not a clean 
   checks.statusCount = 1;
   assert.equal(decide().decision, "incomplete");
   assert.equal(decide().checks?.failed, 1);
+  assert.deepEqual(
+    decide().checks?.selected.map(({ id }) => id),
+    [2],
+  );
   checks.statuses[0]!.state = "success";
   checks.statuses[0]!.context = "test";
   assert.equal(decide().reason, "check-ambiguous");
+  assert.deepEqual(decide().checks?.selected, []);
   checks.checkRuns = [];
   checks.checkRunCount = 0;
   assert.equal(decide().reason, "check-missing");
+});
+
+test("advisory returns only configured unambiguous checks in check-run ID order", async () => {
+  const { context, checks, admit } = await setup();
+  const one = checks.checkRuns[0]!;
+  checks.checkRuns.unshift({ ...one, name: "other", id: 9 });
+  checks.checkRuns.push({ ...one, name: "unselected prose", id: 2 });
+  checks.checkRunCount = 3;
+  const review = await admit();
+  const result = reviewVerdict(context, review, {
+    ...expected,
+    checkNames: ["other", "test"],
+  });
+  assert.equal(result.decision, "no-blockers");
+  assert.deepEqual(
+    result.checks?.selected.map(({ id, name }) => [id, name]),
+    [
+      [1, "test"],
+      [9, "other"],
+    ],
+  );
+  assert(!JSON.stringify(result).includes("unselected prose"));
 });
 
 test("a duplicate delivery with no new intents still reports its admitted finding", async () => {

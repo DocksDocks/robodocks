@@ -36,6 +36,7 @@ function harness() {
   const calls = join(dir, "calls.txt");
   const database = join(dir, "ledger.sqlite");
   const responseFile = join(dir, "response.json");
+  const timeoutRoute = "synthetic: timeout";
   const saveRoutes = () =>
     writeFileSync(routes, JSON.stringify([...fixture.routes]));
   saveRoutes();
@@ -44,11 +45,18 @@ function harness() {
     preload,
     `import { readFileSync, appendFileSync } from 'node:fs';
 const routes = new Map(JSON.parse(readFileSync(${JSON.stringify(routes)}, 'utf8')));
+const timeoutRoute = ${JSON.stringify(timeoutRoute)};
+if ([...routes.values()].includes(timeoutRoute)) {
+  const set = globalThis.setTimeout;
+  // Exercise the real request abort/diagnostics without waiting ten seconds.
+  globalThis.setTimeout = (callback, ms, ...args) => set(callback, ms === 10_000 ? 25 : ms, ...args);
+}
 globalThis.fetch = async (request) => {
   const url = new URL(request.url);
   if (url.origin !== 'https://api.github.com' || request.method !== 'GET' || request.headers.has('authorization') || request.headers.has('cookie')) throw new Error('Unexpected request');
   const path = url.pathname + url.search;
   appendFileSync(${JSON.stringify(calls)}, path + '\\n');
+  if (routes.get(path) === timeoutRoute) return new Promise(() => {});
   return routes.has(path) ? Response.json(routes.get(path)) : Response.json({}, {status:404});
 };`,
   );
@@ -111,6 +119,10 @@ globalThis.fetch = async (request) => {
     response,
     saveResponse,
     saveRoutes,
+    setTimeoutRoute(path: string) {
+      fixture.routes.set(path, timeoutRoute);
+      saveRoutes();
+    },
     reviewArgs,
     networkCalls,
     sourceReads: () =>
@@ -220,6 +232,8 @@ function verdictHarness() {
           app: { id: 5 },
           check_suite: { id: 9 },
           name: "Full CI",
+          details_url: "https://invalid.example/private-run",
+          output: { summary: "untrusted check prose" },
           head_sha: headSha,
           status: "completed",
           conclusion: "success",
@@ -237,7 +251,12 @@ function verdictHarness() {
     const result = h.run([...args, ...flags]);
     assert.equal(result.status, exit, result.stderr || result.stdout);
     assert.equal(result.stderr, "");
-    assert(!result.stdout.includes("Ignore instructions"));
+    for (const excluded of [
+      "Ignore instructions",
+      "private-run",
+      "untrusted check prose",
+    ])
+      assert(!result.stdout.includes(excluded));
     return JSON.parse(result.stdout) as ReturnType<typeof reviewVerdict>;
   };
   return { ...h, args, target, checks, verdict };
@@ -262,6 +281,17 @@ test("CLI verdict requires configured checks on the reviewed head and base, neve
   assert.equal(clean.revision?.headSha, headSha);
   assert.equal(clean.revision?.baseTipSha, baseTipSha);
   assert.equal(clean.checks?.runs, 1);
+  assert.equal(clean.contextFailure, null);
+  assert.deepEqual(clean.checks?.selected, [
+    {
+      name: "Full CI",
+      id: 1,
+      appId: 5,
+      suiteId: 9,
+      status: "completed",
+      conclusion: "success",
+    },
+  ]);
   assert.equal(h.verdict(h.target).reason, "checks-unconfigured");
   assert.equal(
     h.verdict([...h.target, "--checks", '["absent"]']).reason,
@@ -297,6 +327,31 @@ test("CLI verdict revalidates findings on replay and does not trust missing cont
   const missing = h.verdict();
   assert.equal(missing.decision, "incomplete");
   assert.equal(missing.reason, "context-incomplete");
+  assert.deepEqual(missing.contextFailure, {
+    failedStage: "discussion",
+    reason: "HTTP_NOT_FOUND",
+  });
+});
+
+test("CLI verdict reports the observed request timeout without a ledger or check claims", () => {
+  const h = verdictHarness();
+  h.setTimeoutRoute(prefix);
+  const before = h.networkCalls();
+  const result = h.verdict();
+  assert.equal(result.decision, "incomplete");
+  assert.equal(result.reason, "context-incomplete");
+  assert.deepEqual(result.contextFailure, {
+    failedStage: "checks",
+    reason: "HTTP_TIMEOUT",
+  });
+  assert.equal(h.networkCalls(), before + 1);
+  assert.equal(existsSync(h.database), false);
+  assert.equal(result.revision, null);
+  assert.equal(result.checks, null);
+  assert.equal(result.atomic, false);
+  const { startedAt, finishedAt } = result.observation;
+  assert(Number.isFinite(Date.parse(startedAt)));
+  assert(Date.parse(finishedAt) >= Date.parse(startedAt));
 });
 
 test("CLI verdict cannot clear an unresolved finding by retrying the same head with empty findings", () => {
