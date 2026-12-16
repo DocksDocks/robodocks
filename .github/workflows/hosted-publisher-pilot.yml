@@ -1,0 +1,86 @@
+name: Synthetic publisher pilot
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - .github/workflows/hosted-publisher-pilot.yml
+      - test/github-app-publisher.test.ts
+
+permissions:
+  contents: read
+
+env:
+  DO_NOT_TRACK: "1"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  first:
+    name: Simulate a lost response
+    if: >-
+      github.repository == 'DocksDocks/robodocks' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+        github.head_ref == 'test/hosted-publisher-pilot' && github.base_ref == 'main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      intent: ${{ steps.pilot.outputs.intent }}
+    steps:
+      - name: Check out candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - name: Install locked dependencies without lifecycle scripts
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Run the first stage
+        id: pilot
+        shell: bash
+        run: |
+          ROBODOCKS_PILOT_OUTPUT="$GITHUB_OUTPUT" bun run test test/github-app-publisher.test.ts -t 'hosted publisher pilot: first'
+      - name: Require the synthetic intent ID
+        shell: bash
+        env:
+          INTENT: ${{ steps.pilot.outputs.intent }}
+        run: |
+          [[ "$INTENT" =~ ^[0-9a-f]{64}$ ]]
+
+  fresh:
+    name: Refuse a retry without the first ledger
+    needs: first
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - name: Install locked dependencies without lifecycle scripts
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Run the fresh stage with only the intent ID
+        id: pilot
+        shell: bash
+        env:
+          ROBODOCKS_PILOT_INTENT: ${{ needs.first.outputs.intent }}
+        run: |
+          [[ "$ROBODOCKS_PILOT_INTENT" =~ ^[0-9a-f]{64}$ ]]
+          ROBODOCKS_PILOT_OUTPUT="$GITHUB_OUTPUT" bun run test test/github-app-publisher.test.ts -t 'hosted publisher pilot: fresh'
+      - name: Require the fresh-stage assertion receipt
+        shell: bash
+        env:
+          VERIFIED: ${{ steps.pilot.outputs.verified }}
+        run: |
+          [[ "$VERIFIED" == 'true' ]]

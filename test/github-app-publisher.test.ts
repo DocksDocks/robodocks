@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
@@ -18,7 +23,7 @@ import type {
 } from "../src/github-app-publisher.ts";
 import type { GitHubTransport } from "../src/github-http.ts";
 import { initializePublicationLedger } from "../src/storage.ts";
-import { database, fixtures, runReviewer } from "./helpers.ts";
+import { database, expectCode, fixtures, runReviewer } from "./helpers.ts";
 import { contextFixture } from "./github-context-fixtures.ts";
 import { request, prefix, headSha } from "./github-fixtures.ts";
 
@@ -166,6 +171,78 @@ test("actual one-intent POST persists sending first and acknowledges atomically;
   assert.equal((await f.publish()).status, "acknowledged");
   assert.equal(f.sent.length, 1);
   assert(!f.body.includes("publication disabled"));
+});
+
+async function pilotLostReply() {
+  const f = await setup();
+  let accepted = false;
+  f.setTransport(async (req) => {
+    assert.equal(inspect(f.filename).attempt?.status, "sending");
+    assert.equal(req.method, "POST");
+    assert.equal(req.url, `https://api.github.com${prefix}/issues/7/comments`);
+    assert.equal(req.headers.has("authorization"), false);
+    assert.deepEqual(await req.json(), { body: f.body });
+    f.routes.set(commentsPath, [f.comment()]);
+    accepted = true;
+    throw new Error("Synthetic reply lost after acceptance");
+  });
+  assert.equal((await f.publish()).status, "unknown");
+  assert.equal(accepted, true);
+  assert.equal((await f.publish()).status, "unknown");
+  assert.equal(f.sent.length, 1);
+  assert.equal(inspect(f.filename).attempt?.status, "unknown");
+  assert.match(f.intentId, /^[0-9a-f]{64}$/);
+  return f.intentId;
+}
+
+test("hosted publisher pilot: first", async () => {
+  const intent = await pilotLostReply();
+  const output = process.env.ROBODOCKS_PILOT_OUTPUT;
+  if (output !== undefined) appendFileSync(output, `intent=${intent}\n`);
+});
+
+test("hosted publisher pilot: fresh", async () => {
+  const output = process.env.ROBODOCKS_PILOT_OUTPUT;
+  const received = process.env.ROBODOCKS_PILOT_INTENT;
+  // Only a standalone test run may synthesize the first job locally.
+  const expected =
+    output === undefined && received === undefined
+      ? await pilotLostReply()
+      : received;
+  const f = await setup();
+  assert(expected === f.intentId, "Missing or mismatched pilot intent");
+  assert.equal(inspect(f.filename).attempt, null);
+  f.routes.set(commentsPath, [f.comment()]);
+  await run(
+    expectCode(
+      reconcileGitHubComment(f.policy, f.filename, f.input, f.host),
+      "PUBLICATION_ATTEMPT_ABSENT",
+    ),
+  );
+  let authorizations = 0;
+  let leases = 0;
+  const host: PublisherHost = {
+    ...f.host,
+    authorizeOneIntent: async () => {
+      authorizations++;
+      throw new Error("An intent ID does not attest to the ledger's history");
+    },
+    acquireLease: async () => {
+      leases++;
+      return f.host.acquireLease();
+    },
+  };
+  await run(
+    expectCode(
+      publishGitHubComment(f.policy, f.filename, f.input, host),
+      "PUBLICATION_AUTHORIZATION",
+    ),
+  );
+  assert.equal(authorizations, 1);
+  assert.equal(leases, 0);
+  assert.equal(f.sent.length, 0);
+  assert.equal(inspect(f.filename).attempt, null);
+  if (output !== undefined) appendFileSync(output, "verified=true\n");
 });
 
 test("concurrent callers share one reservation and only one POST", async () => {

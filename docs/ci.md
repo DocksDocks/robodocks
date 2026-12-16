@@ -306,3 +306,24 @@ and validates its Worker artifact using the non-private example manifest. These
 checks never provision or deploy a Site and do not establish hosted authentication
 or persistence. Private hosted evidence must be collected separately; no Site
 credentials or private identifiers belong in CI or the public repository.
+
+## Synthetic publisher pilot on GitHub-hosted runners
+
+The [two-job pilot](../.github/workflows/hosted-publisher-pilot.yml) tests what
+happens when a runner cannot recover the previous ledger. The first job simulates
+a successful write whose response was lost and checks that the outcome stays
+unknown. Only the synthetic intent ID crosses the job boundary. The fresh job
+must refuse that intent without its ledger and make zero write attempts. Each
+job checks the output of its selected test so a missing test cannot pass silently.
+
+The bootstrap run is limited to the same-repository `test/hosted-publisher-pilot`
+pull request into `main` in `DocksDocks/robodocks` when the workflow or its test
+changes. Once the workflow is on the default branch, use **Actions → Synthetic
+publisher pilot → Run workflow** and select `main`. Verify both jobs actually
+ran for the intended revision. A skipped job is not a successful experiment.
+
+Both jobs use disposable state and injected transports, the read-only checkout
+and the locked Bun setup above. They do not share a ledger, use App credentials,
+contact GitHub through the publisher or post a comment. Passing shows refusal
+without state, not durable recovery, live publication or exactly-once delivery.
+This experiment does not replace any required CI gate.
