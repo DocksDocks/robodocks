@@ -1,7 +1,10 @@
 import { Effect, Schema } from "effect";
-import { CollectionRequestSchema } from "./github-source.ts";
+import {
+  CollectionRequestSchema,
+  PullRequestIdentitySchema,
+} from "./github-source.ts";
 import type { CollectionRequest } from "./github-source.ts";
-import { HeadSha, Repository } from "./contracts.ts";
+import { HeadSha } from "./contracts.ts";
 import { validatePolicy } from "./validation.ts";
 import {
   defaultGitHubTransport,
@@ -61,14 +64,6 @@ const Status = Schema.Struct({
   createdAt: Timestamp,
   updatedAt: Timestamp,
 });
-const Identity = Schema.Struct({
-  provider: Schema.Literal("github.com"),
-  repository: Repository,
-  repositoryId: Id,
-  pullRequest: Id,
-  pullRequestId: Id,
-  headSha: HeadSha,
-});
 export const CheckContextResultSchema = Schema.Struct({
   schemaVersion: Schema.Literal(1),
   operation: Schema.Literal("check-context"),
@@ -111,7 +106,7 @@ export const CheckContextResultSchema = Schema.Struct({
   }),
   context: Schema.NullOr(
     Schema.Struct({
-      provenance: Identity,
+      provenance: PullRequestIdentitySchema,
       checkRuns: Schema.Array(Check).check(Schema.isMaxLength(200)),
       statuses: Schema.Array(Status).check(Schema.isMaxLength(200)),
       checkRunCount: Count,
@@ -120,7 +115,7 @@ export const CheckContextResultSchema = Schema.Struct({
   ),
 });
 export type CheckContextResult = typeof CheckContextResultSchema.Type;
-type IdentityValue = typeof Identity.Type;
+type IdentityValue = typeof PullRequestIdentitySchema.Type;
 const LIMITS = {
   maxRequests: 12,
   maxResponseBytes: 2 * 1024 * 1024,
@@ -173,13 +168,14 @@ async function identity(
     repository(base.repo, request) !== repositoryId
   )
     fail("CHECK_IDENTITY");
-  return decode(Identity, {
+  return decode(PullRequestIdentitySchema, {
     provider: "github.com",
     repository: request.repository,
     repositoryId,
     pullRequest: request.pullRequest,
     pullRequestId: pr.id,
     headSha: head.sha,
+    baseTipSha: base.sha,
   });
 }
 function timestamp(value: string | null): void {

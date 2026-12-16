@@ -7,14 +7,15 @@ import {
   inventoryWorkspace,
 } from "./workspace.ts";
 import { version } from "../package.json";
-import { reviewGitHubSource } from "./agent-review.ts";
+import { reviewGitHubSource, reviewGitHubVerdict } from "./agent-review.ts";
+import { HeadSha } from "./contracts.ts";
 import { randomUUID } from "node:crypto";
 import { collectGitHubCheckContext } from "./github-check-context.ts";
 import { collectGitHubSource } from "./github-source.ts";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import type { Writable } from "node:stream";
-import { Effect, Exit } from "effect";
+import { Effect, Exit, Schema } from "effect";
 import { withReviewer } from "./reviewer.ts";
 import { inspectLedger } from "./inspection.ts";
 import { backupLedger, restoreLedger } from "./recovery.ts";
@@ -29,6 +30,7 @@ const usage =
   "       robodocks collect-discussion --policy <policy.json> --repository <owner/repo> --pull-request <number> [--attempt <id>]\n" +
   "       robodocks collect-checks --policy <policy.json> --repository <owner/repo> --pull-request <number> [--attempt <id>]\n" +
   "       robodocks review --policy <policy.json> --input <agent-response.json> --database <ledger.sqlite> --repository <owner/repo> --pull-request <number> --attempt <id>\n" +
+  "       robodocks review-verdict --policy <policy.json> --input <agent-response.json> --database <ledger.sqlite> --repository <owner/repo> --pull-request <number> --attempt <id> --head <head-sha> --base <base-tip-sha> [--checks <JSON-array-of-exact-names>]\n" +
   "       robodocks backup --policy <policy.json> --database <existing-ledger.sqlite> --output <new-snapshot.sqlite>\n" +
   "       robodocks restore --policy <policy.json> --input <snapshot.sqlite> --database <new-ledger.sqlite>\n" +
   "       robodocks workspace-init --root <new-absolute-path/robodocks-tasks>\n" +
@@ -51,6 +53,13 @@ let activeOperation:
   | "workspace"
   | undefined;
 
+const decodeSha = Schema.decodeUnknownSync(HeadSha);
+const decodeChecks = Schema.decodeUnknownSync(
+  Schema.Array(
+    Schema.String.check(Schema.isBetweenLength(1, 256), Schema.isPattern(/\S/)),
+  ).check(Schema.isMaxLength(200)),
+);
+
 function parseArguments(args: string[]) {
   const operation =
     args[0] === "preview-publication"
@@ -65,8 +74,8 @@ function parseArguments(args: string[]) {
               ? "backup"
               : args[0] === "restore"
                 ? "restore"
-                : args[0] === "review"
-                  ? "review"
+                : args[0] === "review" || args[0] === "review-verdict"
+                  ? args[0]
                   : args[0] === "collect"
                     ? "collect"
                     : args[0] === "inspect"
@@ -81,11 +90,13 @@ function parseArguments(args: string[]) {
     "collect-context",
     "collect-discussion",
     "review",
+    "review-verdict",
     "backup",
     "restore",
   ].includes(args[0] ?? "")
     ? args.slice(1)
     : args;
+  const reviewing = operation === "review" || operation === "review-verdict";
   const allowed =
     operation === "backup"
       ? ["--policy", "--database", "--output"]
@@ -96,13 +107,16 @@ function parseArguments(args: string[]) {
             operation === "collect-discussion" ||
             operation === "collect-context" ||
             operation === "preview-publication" ||
-            operation === "review"
+            reviewing
           ? [
               "--policy",
               "--repository",
               "--pull-request",
               "--attempt",
-              ...(operation === "review" ? ["--input", "--database"] : []),
+              ...(reviewing ? ["--input", "--database"] : []),
+              ...(operation === "review-verdict"
+                ? ["--head", "--base", "--checks"]
+                : []),
               ...(operation === "preview-publication"
                 ? ["--database", "--intent"]
                 : []),
@@ -138,7 +152,7 @@ function parseArguments(args: string[]) {
     operation === "collect-discussion" ||
     operation === "collect-context" ||
     operation === "preview-publication" ||
-    operation === "review"
+    reviewing
   ) {
     const repository = values.get("--repository");
     const pullRequest = values.get("--pull-request");
@@ -166,7 +180,7 @@ function parseArguments(args: string[]) {
         request: { ...request, intentId },
       } as const;
     }
-    if (operation === "review") {
+    if (reviewing) {
       const inputPath = values.get("--input");
       const databasePath = values.get("--database");
       requireCondition(
@@ -174,12 +188,19 @@ function parseArguments(args: string[]) {
         "USAGE",
         usage,
       );
+      const common = { policyPath, inputPath, databasePath, request };
+      if (operation === "review") return { operation, ...common } as const;
+      const checkNames = decodeChecks(
+        JSON.parse(values.get("--checks") ?? "[]"),
+      );
       return {
         operation,
-        policyPath,
-        inputPath,
-        databasePath,
-        request,
+        ...common,
+        expected: {
+          headSha: decodeSha(values.get("--head")),
+          baseTipSha: decodeSha(values.get("--base")),
+          checkNames,
+        },
       } as const;
     }
     if (operation === "collect-context")
@@ -357,6 +378,7 @@ const main = Effect.gen(function* () {
         "collect-context",
         "collect-discussion",
         "review",
+        "review-verdict",
         "backup",
         "restore",
         "workspace-init",
@@ -416,7 +438,8 @@ const main = Effect.gen(function* () {
     try: () => parseArguments(args),
     catch: () => new ContractError("USAGE", usage),
   });
-  activeOperation = options.operation;
+  activeOperation =
+    options.operation === "review-verdict" ? "review" : options.operation;
   const policy = yield* readJson(options.policyPath);
   const result =
     options.operation === "preview-publication"
@@ -439,56 +462,65 @@ const main = Effect.gen(function* () {
                     options.inputPath,
                     options.databasePath,
                   )
-                : options.operation === "review"
-                  ? yield* reviewGitHubSource(
+                : options.operation === "review-verdict"
+                  ? yield* reviewGitHubVerdict(
                       policy,
                       options.request,
                       yield* readJson(options.inputPath),
                       options.databasePath,
+                      options.expected,
                     )
-                  : options.operation === "collect"
-                    ? yield* collectGitHubSource(policy, options.request)
-                    : options.operation === "inspect"
-                      ? yield* inspectLedger(
-                          policy,
-                          options.databasePath,
-                          options.query,
-                        )
-                      : yield* Effect.gen(function* () {
-                          const input = yield* readJson(options.inputPath);
-                          return yield* withReviewer(
+                  : options.operation === "review"
+                    ? yield* reviewGitHubSource(
+                        policy,
+                        options.request,
+                        yield* readJson(options.inputPath),
+                        options.databasePath,
+                      )
+                    : options.operation === "collect"
+                      ? yield* collectGitHubSource(policy, options.request)
+                      : options.operation === "inspect"
+                        ? yield* inspectLedger(
                             policy,
                             options.databasePath,
-                            (reviewer) =>
-                              Effect.gen(function* () {
-                                const plan = yield* reviewer.plan(input);
-                                return {
-                                  schemaVersion: 1,
-                                  operation: "plan",
-                                  plan: {
-                                    ...plan,
-                                    intents: plan.intents.map(
-                                      ({
-                                        id,
-                                        findingId,
-                                        kind,
-                                        dryRun,
-                                        status,
-                                      }) => ({
-                                        id,
-                                        findingId,
-                                        kind,
-                                        dryRun,
-                                        status,
-                                      }),
-                                    ),
-                                  },
-                                  storage: reviewer.storage,
-                                };
-                              }),
-                          );
-                        });
+                            options.query,
+                          )
+                        : yield* Effect.gen(function* () {
+                            const input = yield* readJson(options.inputPath);
+                            return yield* withReviewer(
+                              policy,
+                              options.databasePath,
+                              (reviewer) =>
+                                Effect.gen(function* () {
+                                  const plan = yield* reviewer.plan(input);
+                                  return {
+                                    schemaVersion: 1,
+                                    operation: "plan",
+                                    plan: {
+                                      ...plan,
+                                      intents: plan.intents.map(
+                                        ({
+                                          id,
+                                          findingId,
+                                          kind,
+                                          dryRun,
+                                          status,
+                                        }) => ({
+                                          id,
+                                          findingId,
+                                          kind,
+                                          dryRun,
+                                          status,
+                                        }),
+                                      ),
+                                    },
+                                    storage: reviewer.storage,
+                                  };
+                                }),
+                            );
+                          });
   if (
+    ("decision" in result && result.decision !== "no-blockers") ||
     ("preview" in result && result.preview.status === "blocked") ||
     ("acquisition" in result &&
       result.acquisition.status !== "complete" &&

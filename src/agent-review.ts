@@ -1,18 +1,20 @@
 import { Effect, Schema } from "effect";
-import { FindingSchema } from "./contracts.ts";
+import { AGENT_REVIEW_SCOPE, FindingSchema } from "./contracts.ts";
+import { collectGitHubReviewContext } from "./github-review-context.ts";
+import { reviewVerdict } from "./review-verdict.ts";
 import {
   collectGitHubSource,
   CollectionRequestSchema,
   sourceForModel,
+  type CollectionResult,
+  type SourceSnapshot,
 } from "./github-source.ts";
 import type { GitHubTransport, HttpLimits } from "./github-http.ts";
 import { withReviewer } from "./reviewer.ts";
 import { hash } from "./observations.ts";
 import { ContractError, validatePolicy } from "./validation.ts";
 
-// This scope deliberately excludes before-side anchors, discussions, checks and
-// unchanged dependency files. A completed response is not a whole-PR verdict.
-export const AGENT_REVIEW_SCOPE = "changed-files-head-v1";
+export { AGENT_REVIEW_SCOPE };
 export const AgentReviewSchema = Schema.Struct({
   schemaVersion: Schema.Literal(1),
   attemptId: CollectionRequestSchema.fields.attemptId,
@@ -44,6 +46,52 @@ export function reviewGitHubSource(
   } = {},
 ) {
   return Effect.gen(function* () {
+    const input = yield* prepareReview(
+      policyInput,
+      requestInput,
+      responseInput,
+    );
+    const source = yield* collectGitHubSource(
+      input.policy,
+      input.request,
+      options,
+    );
+    return yield* admitReview(input, source, databasePath);
+  });
+}
+
+/** Acquire context once; only its fresh source can admit a dry-run delivery. */
+export function reviewGitHubVerdict(
+  policyInput: unknown,
+  requestInput: unknown,
+  responseInput: unknown,
+  databasePath: string,
+  expected: Parameters<typeof reviewVerdict>[2],
+) {
+  const target = { ...expected, checkNames: [...expected.checkNames] };
+  return Effect.gen(function* () {
+    const input = yield* prepareReview(
+      policyInput,
+      requestInput,
+      responseInput,
+    );
+    const context = yield* collectGitHubReviewContext(
+      input.policy,
+      input.request,
+    );
+    const review = context.bundle
+      ? yield* admitReview(input, context.bundle.source, databasePath, target)
+      : null;
+    return reviewVerdict(context, review, target);
+  });
+}
+
+function prepareReview(
+  policyInput: unknown,
+  requestInput: unknown,
+  responseInput: unknown,
+) {
+  return Effect.gen(function* () {
     const policy = yield* validatePolicy(policyInput);
     const request = yield* Schema.decodeUnknownEffect(CollectionRequestSchema, {
       onExcessProperty: "error",
@@ -69,7 +117,21 @@ export function reviewGitHubSource(
           "Agent response belongs to another attempt",
         ),
       );
-    const acquisition = yield* collectGitHubSource(policy, request, options);
+    return { policy, request, response };
+  });
+}
+
+function admitReview(
+  {
+    policy,
+    request,
+    response,
+  }: Effect.Success<ReturnType<typeof prepareReview>>,
+  acquisition: CollectionResult,
+  databasePath: string,
+  expected?: Pick<SourceSnapshot["provenance"], "headSha" | "baseTipSha">,
+) {
+  return Effect.gen(function* () {
     if (acquisition.acquisition.status !== "complete")
       return {
         schemaVersion: 1 as const,
@@ -81,6 +143,20 @@ export function reviewGitHubSource(
         plan: null,
       };
     const snapshot = yield* sourceForModel(acquisition);
+    if (
+      expected &&
+      (expected.headSha !== snapshot.provenance.headSha ||
+        expected.baseTipSha !== snapshot.provenance.baseTipSha)
+    )
+      return {
+        schemaVersion: 1 as const,
+        operation: "review" as const,
+        attemptId: request.attemptId,
+        scope: AGENT_REVIEW_SCOPE,
+        acquisition: acquisition.acquisition,
+        review: { status: "revision-mismatch" as const },
+        plan: null,
+      };
     if (response.snapshotId !== acquisition.snapshotId)
       return yield* Effect.fail(
         new ContractError(
@@ -151,6 +227,15 @@ export function reviewGitHubSource(
               }),
             ),
           },
+          ...(expected && !response.findings.length
+            ? {
+                previousFindingsOpen: yield* reviewer.hasOpenFindings(
+                  context.repository,
+                  context.pullRequest,
+                  context.headSha,
+                ),
+              }
+            : {}),
           storage: reviewer.storage,
         };
       }),

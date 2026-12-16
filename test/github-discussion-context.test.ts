@@ -6,6 +6,7 @@ import {
   DiscussionContextResultSchema,
 } from "../src/github-discussion-context.ts";
 import {
+  baseTipSha,
   githubFixture,
   prefix,
   prPath,
@@ -94,6 +95,7 @@ test("discussion observation is separately versioned, bounded, read-only and his
   assert.equal(result.observation.atomic, false);
   assert.equal(result.context?.provenance.repositoryId, 71);
   assert.equal(result.context?.provenance.pullRequestId, 701);
+  assert.equal(result.context?.provenance.baseTipSha, baseTipSha);
   assert.equal(result.context?.provenance.headSha, headSha);
   assert.equal(result.context?.title, "PR title");
   assert.equal(result.context?.body, "PR body");
@@ -230,10 +232,13 @@ test("PR title/body drift is detected even when repository and head remain uncha
   }
 });
 
-test("changed final repository, PR identity or head takes precedence over usable evidence", async () => {
+test("changed final repository, PR identity, head or base tip takes precedence over usable evidence", async () => {
   for (const mutation of [
     (f: ReturnType<typeof fixture>) => {
       f.pr.head.sha = "f".repeat(40);
+    },
+    (f: ReturnType<typeof fixture>) => {
+      f.pr.base.sha = "f".repeat(40);
     },
     (f: ReturnType<typeof fixture>) => {
       f.pr.id++;
@@ -265,6 +270,12 @@ test("private, forked and mismatched initial identities never fetch discussion",
     },
     (f: ReturnType<typeof fixture>) => {
       f.pr.number++;
+    },
+    (f: ReturnType<typeof fixture>) => {
+      f.pr.base.sha = "bad";
+    },
+    (f: ReturnType<typeof fixture>) => {
+      Reflect.deleteProperty(f.pr.base, "sha");
     },
     (f: ReturnType<typeof fixture>) => {
       f.repo.full_name = "other/repo";

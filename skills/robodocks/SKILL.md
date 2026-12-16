@@ -33,6 +33,14 @@ successful validation as proof that a diagnosis is correct.
    a review. An empty completed result means no confirmed findings in the stated
    source scope, not comprehensive approval of the PR.
 
+When available, `review-verdict` turns the reviewed source and fresh exact-head
+observations into a scoped private verdict. Start with `collect` to conserve
+the anonymous read budget. Pass the original attempt, head SHA and base **tip**
+(not the merge base), plus the exact check names the operator wants observed.
+Read the structured verdict even on exit 1. Incomplete evidence is not a
+pass; an observed success is not required CI, a formal approval, or authority
+to post or merge. See [advisory verdict](../../README.md#advisory-pr-verdict).
+
 `plan` is a synthetic fixture harness, not a replacement for trusted `review`.
 Current source/review scope excludes discussions, checks and broader dependency
 context. Use the separate `collect-checks` command only for bounded exact-head

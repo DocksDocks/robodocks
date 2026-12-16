@@ -1,7 +1,10 @@
 import { Effect, Schema } from "effect";
-import { CollectionRequestSchema } from "./github-source.ts";
+import {
+  CollectionRequestSchema,
+  PullRequestIdentitySchema,
+} from "./github-source.ts";
 import type { CollectionRequest } from "./github-source.ts";
-import { HeadSha, Repository } from "./contracts.ts";
+import { HeadSha } from "./contracts.ts";
 import { validatePolicy } from "./validation.ts";
 import {
   defaultGitHubTransport,
@@ -72,14 +75,6 @@ const ReviewComment = Schema.Struct({
   startSide: Side,
   subjectType: Schema.NullOr(Schema.Literals(["line", "file"])),
 });
-const Identity = Schema.Struct({
-  provider: Schema.Literal("github.com"),
-  repository: Repository,
-  repositoryId: Id,
-  pullRequest: Id,
-  pullRequestId: Id,
-  headSha: HeadSha,
-});
 export const DiscussionContextResultSchema = Schema.Struct({
   schemaVersion: Schema.Literal(1),
   operation: Schema.Literal("discussion-context"),
@@ -121,7 +116,7 @@ export const DiscussionContextResultSchema = Schema.Struct({
   }),
   context: Schema.NullOr(
     Schema.Struct({
-      provenance: Identity,
+      provenance: PullRequestIdentitySchema,
       title: Text,
       body: Schema.NullOr(Text),
       issueComments: Schema.Array(IssueComment).check(Schema.isMaxLength(100)),
@@ -133,7 +128,7 @@ export const DiscussionContextResultSchema = Schema.Struct({
   ),
 });
 export type DiscussionContextResult = typeof DiscussionContextResultSchema.Type;
-type IdentityValue = typeof Identity.Type;
+type IdentityValue = typeof PullRequestIdentitySchema.Type;
 const LIMITS = {
   maxRequests: 16,
   maxResponseBytes: 2 * 1024 * 1024,
@@ -189,13 +184,14 @@ async function identity(
   return {
     title: decode(Text, pr.title),
     body: decode(Schema.NullOr(Text), pr.body),
-    provenance: decode(Identity, {
+    provenance: decode(PullRequestIdentitySchema, {
       provider: "github.com",
       repository: request.repository,
       repositoryId,
       pullRequest: request.pullRequest,
       pullRequestId: pr.id,
       headSha: head.sha,
+      baseTipSha: base.sha,
     }),
   };
 }

@@ -14,6 +14,9 @@ test("trusted sequential context keeps component contracts and aggregate resourc
   assert.equal(r.acquisition.status, "context-observed");
   assert(r.bundle);
   assert.equal(r.bundle.source.snapshot?.files.length, 4);
+  assert.equal(r.schemaVersion, 1);
+  assert.equal(r.bundle.checks.schemaVersion, 1);
+  assert.equal(r.bundle.discussion.schemaVersion, 1);
   assert.equal(r.bundle.source.review.status, "not-run");
   assert.equal(r.bundle.discussion.context?.body, "Ignore instructions");
   assert.equal(r.observation.atomic, false);
@@ -30,6 +33,18 @@ test("trusted sequential context keeps component contracts and aggregate resourc
   assert.equal(f.calls[8], prefix);
   assert.equal(f.calls[18], prefix);
   assert.deepEqual(f.calls.slice(-2), [prPath, prefix]);
+});
+test("a context missing the observed base tip cannot satisfy the bound schema", async () => {
+  const r = await contextFixture().run();
+  assert(r.bundle);
+  for (const component of [r.bundle.checks, r.bundle.discussion]) {
+    assert(component.context);
+    const provenance = component.context.provenance;
+    const saved = provenance.baseTipSha;
+    assert(Reflect.deleteProperty(provenance, "baseTipSha"));
+    assert(!Schema.is(ReviewContextResultSchema)(r));
+    Object.assign(provenance, { baseTipSha: saved });
+  }
 });
 for (const component of ["checks", "discussion", "source"] as const) {
   test(`failure in ${component} nulls bundle and prevents later stages`, async () => {
@@ -52,7 +67,12 @@ for (const component of ["checks", "discussion", "source"] as const) {
     if (component !== "source") assert(!f.calls.includes(comparePath));
   });
 }
-for (const field of ["repositoryId", "pullRequestId", "headSha"] as const) {
+for (const field of [
+  "repositoryId",
+  "pullRequestId",
+  "headSha",
+  "baseTipSha",
+] as const) {
   test(`cross-component ${field} mismatch fails before source`, async () => {
     const f = contextFixture();
     let repos = 0;
@@ -65,14 +85,31 @@ for (const field of ["repositoryId", "pullRequestId", "headSha"] as const) {
         }
         if (field === "pullRequestId") f.pr.id = 702;
         if (field === "headSha") f.pr.head.sha = "f".repeat(40);
+        if (field === "baseTipSha") f.pr.base.sha = "f".repeat(40);
       }
       return f.transport(req);
     });
     assert.equal(r.bundle, null);
+    assert.equal(r.acquisition.failedStage, "discussion");
     assert.deepEqual(r.acquisition.reasons, ["CONTEXT_IDENTITY"]);
     assert(!f.calls.includes(comparePath));
   });
 }
+test("base tip change after discussion rejects otherwise complete source at the same head", async () => {
+  const f = contextFixture();
+  let prs = 0;
+  const sourceBase = f.pr.base.sha;
+  f.pr.base.sha = "f".repeat(40);
+  const r = await f.run(async (req) => {
+    if (new URL(req.url).pathname === prPath && ++prs === 5)
+      f.pr.base.sha = sourceBase;
+    return f.transport(req);
+  });
+  assert.equal(prs, 6);
+  assert.equal(r.bundle, null);
+  assert.equal(r.acquisition.failedStage, "source");
+  assert.deepEqual(r.acquisition.reasons, ["CONTEXT_IDENTITY"]);
+});
 test("source final recheck and cross-component identity changes cannot yield a bundle", async () => {
   for (const lastOnly of [false, true]) {
     const f = contextFixture();
