@@ -34,6 +34,11 @@ export interface Reviewer {
   ): Effect.Effect<void, ReviewError>;
   recordFindingClosed(id: string): Effect.Effect<void, ReviewError>;
   snapshot(): Effect.Effect<Snapshot, ReviewError>;
+  hasOpenFindings(
+    repository: string,
+    pullRequest: number,
+    headSha: string,
+  ): Effect.Effect<boolean, ReviewError>;
   readonly storage: Readonly<StorageDiagnostics>;
 }
 
@@ -80,6 +85,18 @@ function makeReviewer(
 
   return {
     storage: Object.freeze({ ...diagnostics }),
+    hasOpenFindings(repository, pullRequest, headSha) {
+      return storeOperation(() => {
+        allowed(repository);
+        return (
+          db
+            .query<{ present: number }, [string, number, string]>(
+              "SELECT 1 AS present FROM findings WHERE repository = ? AND pull_request = ? AND head_sha = ? AND status IN ('proposed', 'published') LIMIT 1",
+            )
+            .get(repository, pullRequest, headSha) !== null
+        );
+      });
+    },
     plan(input) {
       return validateRequest(input, policy).pipe(
         Effect.flatMap((request) =>

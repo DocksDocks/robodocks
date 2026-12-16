@@ -33,7 +33,7 @@ export const CollectionRequestSchema = Schema.Struct({
   attemptId: AttemptId,
 });
 export type CollectionRequest = typeof CollectionRequestSchema.Type;
-const ProvenanceSchema = Schema.Struct({
+export const PullRequestIdentitySchema = Schema.Struct({
   provider: Schema.Literal("github.com"),
   repository: Repository,
   repositoryId: Id,
@@ -41,6 +41,9 @@ const ProvenanceSchema = Schema.Struct({
   pullRequestId: Id,
   headSha: HeadSha,
   baseTipSha: HeadSha,
+});
+const ProvenanceSchema = Schema.Struct({
+  ...PullRequestIdentitySchema.fields,
   mergeBaseSha: HeadSha,
 });
 const BlobSchema = Schema.Struct({

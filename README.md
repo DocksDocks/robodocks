@@ -34,6 +34,12 @@ Explicit inspection does not admit deliveries or change ledger records.
 
 ## Setup and commands
 
+Using a Dot computer? Start with the [credentialless Dot quickstart](docs/dot-quickstart.md).
+It covers installation from pinned source and advisory review of allowlisted
+public pull requests. No GitHub App key, model API key, or npm publication is
+needed for that workflow. Posting as an App is a separate operator integration
+and is not part of this setup.
+
 Use **Bun 1.4.4**, pinned in .bun-version. Bun supplies the runtime, package
 manager, formatter, and strict TypeScript checker. Tests use Vitest hosted
 explicitly by Bun, with @effect/vitest for Effect-aware tests. There is no Node
@@ -347,6 +353,45 @@ and [security boundaries](docs/security.md).
 
 For installation, the companion skill and clean tarball verification, see
 [CLI packaging](docs/packaging.md).
+
+## Advisory PR verdict
+
+On versions that include `review-verdict`, this is the same private review
+with a separate, machine-readable advisory result. Start with `robodocks collect`
+for a small public PR. The verdict command re-collects source, checks and
+discussion; starting with `collect-context` would spend that budget twice. Pass
+the exact head and base **tip** from the source snapshot (not its merge base),
+use the same attempt ID as the source review, and keep a private local ledger:
+
+    robodocks review-verdict --policy policy.json --input agent-response.json --database reviews.sqlite --repository owner/repo --pull-request 7 --attempt review-7-1 --head <head-sha> --base <base-tip-sha> --checks '["Build"]'
+
+`--checks` is an optional JSON array of exact check-run names. Without a
+configured name and matching successful observations, a clean source review
+is not enough for a positive verdict. The command reads head-level check
+endpoints; it does not discover required checks, verify merge-queue or
+test-merge CI, or infer merge eligibility. Duplicate names, missing results,
+and stale or incomplete observations are not positive evidence. A proposed or
+published finding still open in this ledger on the same head also prevents a
+positive verdict. Discussion is observed, not interpreted as approval. Source,
+discussion and check observations are not atomic.
+
+The JSON decision is `no-blockers` (exit 0), `needs-fixes` (exit 1), or
+`incomplete` (exit 1). Read the stdout JSON to distinguish a verdict from an
+operational error, which exits nonzero and uses stderr. A missing context
+reports `contextFailure` with a failed stage and a bounded diagnostic code
+such as `HTTP_TIMEOUT`, never an upstream error message. The non-atomic
+`observation` interval gives the local start and finish times. `checks.selected`
+lists the name, IDs and state of unambiguous configured check-run matches
+only; it carries no check output or links.
+`no-blockers` applies only to the changed-file head-side review and the
+observed checks; it is not an approval, permission to publish or permission to
+merge. The command may write proposals to the selected local dry-run ledger.
+It does not write to GitHub. Anonymous GitHub reads can still hit the network
+or rate limit; report incomplete evidence rather than treating it as a pass.
+
+The check and discussion provenance now include `baseTipSha` so their
+observed revision can be matched to the source bundle. Recollect older output
+that lacks this field; consumers with strict JSON decoders should accept it.
 
 ## Task workspace cleanup preview
 

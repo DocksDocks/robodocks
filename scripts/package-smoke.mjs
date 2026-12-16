@@ -143,6 +143,7 @@ try {
     "collect",
     "collect-checks",
     "review",
+    "review-verdict",
     "backup",
     "restore",
     "workspace-init",
@@ -330,7 +331,7 @@ try {
   const discussionPreload = join(temporary, "discussion-fetch.ts");
   writeFileSync(
     discussionPreload,
-    `const repo = {id:71,full_name:"example-owner/example-project",private:false,visibility:"public"}; const pr = {id:701,number:7,title:"Installed discussion smoke",body:null,head:{sha:"${"a".repeat(40)}",repo},base:{repo}}; globalThis.fetch = async request => { const url = new URL(request.url); if(url.origin !== "https://api.github.com" || request.method !== "GET" || request.headers.has("authorization") || request.headers.has("cookie")) throw new Error("Unexpected request"); const suffix = url.pathname.slice("/repos/example-owner/example-project".length); if(suffix === "") return Response.json(repo); if(suffix === "/pulls/7") return Response.json(pr); if(["/issues/7/comments","/pulls/7/reviews","/pulls/7/comments"].includes(suffix) && url.search === "?per_page=100&page=1") return Response.json([]); return Response.json({}, {status:404}); };`,
+    `const repo = {id:71,full_name:"example-owner/example-project",private:false,visibility:"public"}; const pr = {id:701,number:7,title:"Installed discussion smoke",body:null,head:{sha:"${"a".repeat(40)}",repo},base:{sha:"${"b".repeat(40)}",repo}}; globalThis.fetch = async request => { const url = new URL(request.url); if(url.origin !== "https://api.github.com" || request.method !== "GET" || request.headers.has("authorization") || request.headers.has("cookie")) throw new Error("Unexpected request"); const suffix = url.pathname.slice("/repos/example-owner/example-project".length); if(suffix === "") return Response.json(repo); if(suffix === "/pulls/7") return Response.json(pr); if(["/issues/7/comments","/pulls/7/reviews","/pulls/7/comments"].includes(suffix) && url.search === "?per_page=100&page=1") return Response.json([]); return Response.json({}, {status:404}); };`,
   );
   const installedDiscussion = JSON.parse(
     run(process.execPath, [
@@ -351,6 +352,10 @@ try {
   assert.equal(installedDiscussion.operation, "discussion-context");
   assert.equal(installedDiscussion.acquisition.status, "endpoint-observed");
   assert.equal(installedDiscussion.context.title, "Installed discussion smoke");
+  assert.equal(
+    installedDiscussion.context.provenance.baseTipSha,
+    "b".repeat(40),
+  );
   assert.deepEqual(installedDiscussion.context.reviewComments, []);
   const rejectedDiscussion = run(
     bin,
@@ -461,7 +466,7 @@ try {
       if(suffix === "") return Response.json(repo);
       if(suffix === "/pulls/7") return Response.json(pr);
       if(["/issues/7/comments","/pulls/7/reviews","/pulls/7/comments"].includes(suffix)) return Response.json([]);
-      if(suffix.endsWith("/check-runs")) return Response.json({total_count:0,check_runs:[]});
+      if(suffix.endsWith("/check-runs")) return Response.json({total_count:1,check_runs:[{id:810,app:{id:5},check_suite:{id:9},name:"Fixture CI",head_sha:head,status:"completed",conclusion:"success",started_at:"2026-10-30T12:00:00Z",completed_at:"2026-10-30T12:01:00Z"}]});
       if(suffix.endsWith("/status")) return Response.json({sha:head,total_count:0,statuses:[]});
       if(suffix.startsWith("/compare/")) return Response.json({base_commit:{sha:base},merge_base_commit:{sha:base},files:[{filename:source.path,status:"added",sha:blob}]});
       if(suffix.startsWith("/git/commits/")) {const sha=suffix.split("/").at(-1);return Response.json({sha,tree:{sha:sha === head ? tree : emptyTree}});}
@@ -513,6 +518,74 @@ try {
     assert.equal(rejected.stdout, "");
     assert.equal(JSON.parse(rejected.stderr).error, "USAGE");
   }
+  const verdictTarget = [
+    "--policy",
+    policy,
+    "--repository",
+    "example-owner/example-project",
+    "--pull-request",
+    "7",
+    "--attempt",
+    "installed-verdict",
+  ];
+  const runVerdictFixture = (args, expected = 0) =>
+    JSON.parse(
+      run(
+        process.execPath,
+        ["--preload", previewPreload, bin, ...args],
+        temporary,
+        expected,
+      ).stdout,
+    );
+  const verdictContext = runVerdictFixture([
+    "collect-context",
+    ...verdictTarget,
+  ]);
+  assert.equal(verdictContext.acquisition.status, "context-observed");
+  const verdictResponse = join(temporary, "verdict-response.json");
+  writeFileSync(
+    verdictResponse,
+    JSON.stringify({
+      schemaVersion: 1,
+      attemptId: verdictContext.attempt.id,
+      snapshotId: verdictContext.bundle.source.snapshotId,
+      scope: "changed-files-head-v1",
+      status: "complete",
+      findings: [],
+    }),
+  );
+  const verdictDatabase = join(temporary, "verdict.sqlite");
+  const verdictArgs = [
+    "review-verdict",
+    ...verdictTarget,
+    "--input",
+    verdictResponse,
+    "--database",
+    verdictDatabase,
+    "--head",
+    "a".repeat(40),
+  ];
+  const staleVerdict = runVerdictFixture(
+    [...verdictArgs, "--base", "f".repeat(40)],
+    1,
+  );
+  assert.equal(staleVerdict.decision, "incomplete");
+  assert.equal(staleVerdict.reason, "revision-mismatch");
+  assert(!existsSync(verdictDatabase));
+  const verdict = runVerdictFixture([
+    ...verdictArgs,
+    "--base",
+    "b".repeat(40),
+    "--checks",
+    '["Fixture CI"]',
+  ]);
+  assert.equal(verdict.operation, "review-verdict");
+  assert.equal(verdict.decision, "no-blockers");
+  assert.equal(verdict.dryRun, true);
+  assert.equal(verdict.formalApproval, false);
+  assert.equal(verdict.revision.headSha, "a".repeat(40));
+  assert.equal(verdict.revision.baseTipSha, "b".repeat(40));
+
   const publisherSmoke = join(temporary, "publisher-smoke.ts");
   writeFileSync(
     publisherSmoke,

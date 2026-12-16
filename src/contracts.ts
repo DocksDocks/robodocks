@@ -1,5 +1,9 @@
 import { Schema } from "effect";
 
+// This scope deliberately excludes before-side anchors, discussions, checks and
+// unchanged dependency files. A completed response is not a whole-PR verdict.
+export const AGENT_REVIEW_SCOPE = "changed-files-head-v1";
+
 // Reusable intrinsic constraints also protect payloads read back from SQLite.
 const boundedText = (maximum: number) =>
   Schema.String.check(

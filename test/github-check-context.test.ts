@@ -6,6 +6,7 @@ import {
   CheckContextResultSchema,
 } from "../src/github-check-context.ts";
 import {
+  baseTipSha,
   githubFixture,
   prefix,
   headSha,
@@ -65,6 +66,7 @@ test("exact-head evidence uses two bounded read-only observations without logs o
   assert.equal(result.acquisition.requests, 8);
   assert.equal(result.context?.provenance.repositoryId, 71);
   assert.equal(result.context?.provenance.pullRequestId, 701);
+  assert.equal(result.context?.provenance.baseTipSha, baseTipSha);
   assert.equal(result.observation.atomic, false);
   assert.equal(result.observation.checkSuiteLimit, 1000);
   assert.equal(result.context?.checkRuns.length, 1);
@@ -114,10 +116,13 @@ test("two pages per endpoint preserve equal check names across apps and retries 
   assert.equal(result.acquisition.requests, 12);
   assert.equal(result.context?.checkRuns.length, 200);
 });
-test("identity and head changes during collection fail closed", async () => {
+test("identity, head and base-tip changes during collection fail closed", async () => {
   for (const mutate of [
     (f: ReturnType<typeof fixture>) => {
       f.pr.head.sha = "f".repeat(40);
+    },
+    (f: ReturnType<typeof fixture>) => {
+      f.pr.base.sha = "f".repeat(40);
     },
     (f: ReturnType<typeof fixture>) => {
       f.pr.id++;
@@ -145,6 +150,12 @@ test("initial wrong repository, PR, fork and malformed identity do not fetch che
     },
     (f: ReturnType<typeof fixture>) => {
       f.pr.number++;
+    },
+    (f: ReturnType<typeof fixture>) => {
+      f.pr.base.sha = "bad";
+    },
+    (f: ReturnType<typeof fixture>) => {
+      Reflect.deleteProperty(f.pr.base, "sha");
     },
     (f: ReturnType<typeof fixture>) => {
       f.pr.head.repo.id++;

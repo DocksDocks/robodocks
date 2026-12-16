@@ -11,6 +11,7 @@ import {
   collectGitHubSource,
   CollectionRequestSchema,
   CollectionResultSchema,
+  type PullRequestIdentitySchema,
 } from "./github-source.ts";
 import { SourceError } from "./github-http.ts";
 import type { GitHubTransport, HttpStats } from "./github-http.ts";
@@ -47,9 +48,7 @@ export const ReviewContextResultSchema = Schema.Struct({
   review: Schema.Struct({ status: Schema.Literal("not-run") }),
 });
 export type ReviewContextResult = typeof ReviewContextResultSchema.Type;
-type Identity = NonNullable<
-  typeof CheckContextResultSchema.Type.context
->["provenance"];
+type Identity = typeof PullRequestIdentitySchema.Type;
 function agrees(a: Identity, b: Identity): boolean {
   return (
     a.provider === b.provider &&
@@ -57,7 +56,8 @@ function agrees(a: Identity, b: Identity): boolean {
     a.repositoryId === b.repositoryId &&
     a.pullRequest === b.pullRequest &&
     a.pullRequestId === b.pullRequestId &&
-    a.headSha === b.headSha
+    a.headSha === b.headSha &&
+    a.baseTipSha === b.baseTipSha
   );
 }
 
