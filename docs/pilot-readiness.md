@@ -44,6 +44,28 @@ Registration, installation and credential issuance are separate consequential
 steps. This document approves none of them. Do not generate keys or retrieve
 secrets while merely preparing the registration settings.
 
+## What can be rehearsed without a real key
+
+The host-only `probeGitHubAppInstallation` library accepts an injected RS256
+signer and a bounded GitHub transport. The probe verifies App, installation and
+bot identity, requests a lease for one numeric repository ID with Issues write,
+checks the lease's repository listing, and revokes it. It returns scope
+metadata, not the credential. It has no CLI or default transport, does not
+post a comment, and is not an installation wizard. A real probe would create
+and revoke a temporary credential and requires separate operator authorization.
+GitHub's installation view must still confirm that the App itself is installed
+only on the intended repository. A scoped lease is not proof of the scope of
+the whole installation, or of the author of a future comment.
+
+The synthetic owner-host test uses separate processes and fake responses with
+one retained SQLite file. An independent, fixture-only checkpoint refuses
+an absent, mismatched, restored or rolled-back ledger; a lost response never
+triggers a second send. Only an exact synthetic receipt can acknowledge the
+attempt. The test checkpoint is controlled by the harness, not an operational
+anti-rollback mechanism. A real host must independently protect its ledger and
+checkpoint retention across process and host replacement before it can publish.
+Never store real ledgers or proposals in public workflow outputs or artifacts.
+
 ## Required host evidence
 
 Record actual evidence in a private operator runbook. Do not fill unknowns with
